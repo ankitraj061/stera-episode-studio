@@ -2,10 +2,40 @@
 
 Honest list of what's broken, flaky, unfinished, or unverified at this point. Backend-only so far — frontend is intentionally deferred (see DECISIONS.md).
 
-## Unverified — could not run in this environment
+## Verified so far (real run, not just static review)
 
-- **The backend has not actually been booted or hit with real `.mcap` files yet.** This sandbox has no `pip`/network access, so dependencies (including `stera-sdk` itself) have never been installed here, and the app has never actually started. Verification so far is: `python -m py_compile` on every file (syntax only) and a manual line-by-line trace against the real `stera-sdk` source on GitHub for every SDK call used (`MCAPReader`, `MCAPRawReader.summary()`, `FaceBlurrer`, `Evaluate.compute()/export()`, `session.export()`). The Docker path (`docker-compose up`) is untested end-to-end for the same reason — needs to be run for real before trusting it.
-- No real recordings have been downloaded/processed yet, so the §5 judgment-task handling (degraded mode on missing streams, invalid-file detection) is implemented against the documented SDK behavior, not yet confirmed against the actual provided dataset's quirks.
+The app has been installed (non-Docker, into a venv) and actually run against a real Postgres
+instance (Neon) and the real `stera-sdk` package. Confirmed working end-to-end: signup, login,
+auth-gating (401 with no/bad token, 404 once authed), duplicate-signup rejection, bad-password
+rejection, directory scan, and the invalid-file path (a garbage `.mcap` was correctly caught and
+marked `invalid` with the real `InvalidMagic` exception text, and `POST /process` correctly
+refused to queue it with a 400). Two real bugs were caught and fixed this way (see below) that
+static review alone hadn't surfaced.
+
+**Not yet verified:** the actual processing pipeline (sync → blur → export → evaluate) against
+real `.mcap` recordings — no recordings have been downloaded yet, so the §5.1 degraded-mode logic
+(missing depth/pose) and the full SDK call chain (`FaceBlurrer`, `session.export()`,
+`Evaluate.compute()/export()`) are grounded in reading SDK source, not yet in a real run. The
+Docker path (`docker-compose up`) is also still untested end-to-end (no Docker available in the
+environment this was authored in).
+
+## Bugs found and fixed while verifying
+
+- **`passlib[bcrypt]` is broken with modern `bcrypt` (≥4.1).** `pip install -e .` pulled
+  `bcrypt==5.0.0`, and passlib 1.7.4's own backend self-test crashes against it
+  (`ValueError: password cannot be longer than 72 bytes...` — a long-standing known
+  passlib/bcrypt incompatibility). Fixed by pinning `bcrypt<4.1` in `pyproject.toml`.
+- **`pydantic.EmailStr` needs the `email-validator` extra**, which wasn't declared — importing
+  `app.schemas` crashed with `ImportError: email-validator is not installed`. Fixed via
+  `pydantic[email]` in `pyproject.toml`.
+- **`stera-sdk[all]` pulls in PyTorch (~530MB) as a transitive dependency of `batch-face`
+  (retinaface backend)** — a much heavier install than the README implies. Worth knowing before
+  building a slim Docker image; might be worth installing only the `mediapipe` extra instead of
+  `all` if retinaface/egoblur backends and mesh refinement are never actually used.
+- **`RECORDINGS_DIR`/`EPISODES_DIR` defaults (`/data/...`) are container paths** — running
+  without Docker on a normal dev machine, the app can't create `/data` (permission denied).
+  Not a code bug, but the README's "without Docker" instructions now call this out explicitly:
+  point those env vars at a writable local directory instead.
 
 ## Known gaps / deliberate shortcuts
 
