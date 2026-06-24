@@ -1,0 +1,36 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: stera
+      POSTGRES_PASSWORD: stera
+      POSTGRES_DB: stera
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U stera"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build: ./backend
+    environment:
+      DATABASE_URL: postgresql+psycopg://stera:stera@postgres:5432/stera
+      RECORDINGS_DIR: /data/recordings
+      EPISODES_DIR: /data/episodes
+      JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
+    ports:
+      - "8000:8000"
+    volumes:
+      - ${HOST_RECORDINGS_DIR:-./recordings}:/data/recordings:ro
+      - episodes_data:/data/episodes
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  episodes_data:
