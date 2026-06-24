@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+recordings/
+episodes/
+*.mcap
+node_modules/
+.next/
