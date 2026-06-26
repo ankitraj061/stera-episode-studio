@@ -1,13 +1,15 @@
 # Stera Episode Studio
 
-Backend for the "Stera Episode Studio" take-home (see assignment spec for full context).
-**This pass is backend-only** — the frontend (planned: Next.js) hasn't been started yet.
+Full-stack app for the "Stera Episode Studio" take-home (see assignment spec for full context):
+FastAPI backend + Next.js frontend.
 
 ## What's here
 
 - `backend/` — FastAPI service: JWT auth, recording ingest/scan, async job processing via the
   `stera-sdk` pipeline (sync → blur faces → export → QC report), Postgres persistence.
-- `docker-compose.yml` — Postgres + backend, for cold-clone reproducibility.
+- `frontend/` — Next.js (App Router) UI: auth pages, recordings list, recording detail page with
+  live job-progress polling and a video/report viewer.
+- `docker-compose.yml` — Postgres + backend + frontend, for cold-clone reproducibility.
 - `DECISIONS.md` — architecture + design-journal, including the §5 judgment-task answers.
 - `KNOWN_ISSUES.md` — honest list of what's verified vs. still unverified/unfinished.
 
@@ -20,8 +22,9 @@ export HOST_RECORDINGS_DIR=/absolute/path/to/your/downloaded/mcap/folder
 docker compose up --build
 ```
 
-The backend will be at `http://localhost:8000` (interactive docs at `/docs`). Postgres data and
-exported episodes persist in named Docker volumes across restarts.
+The frontend will be at `http://localhost:3000`, the backend at `http://localhost:8000`
+(interactive docs at `/docs`). Postgres data and exported episodes persist in named Docker
+volumes across restarts.
 
 `HOST_RECORDINGS_DIR` should point at the folder you manually downloaded the `.mcap` files into
 from the Drive link — it's mounted read-only into the backend container at `/data/recordings`.
@@ -59,6 +62,21 @@ uvicorn app.main:app --reload
 Note `stera-sdk[all]` pulls in PyTorch as a transitive dependency (via the `batch-face`/
 retinaface extra) — the install is ~1-2GB and will take a few minutes.
 
+### Frontend, without Docker
+
+Requires Node 18+.
+
+```bash
+cd frontend
+npm install
+cp .env.local.example .env.local   # NEXT_PUBLIC_API_URL, defaults to localhost:8000
+npm run dev
+```
+
+Open `http://localhost:3000` — it'll redirect to `/login`. Sign up, then `/recordings` will let
+you rescan the directory and process recordings; the detail page polls `GET /jobs/{id}` every
+~4 seconds while a job is running and stops automatically once it's done or failed.
+
 ## Using the API
 
 1. `POST /auth/signup` `{"email": ..., "password": ...}` → `{"access_token": ...}`.
@@ -75,10 +93,24 @@ retinaface extra) — the install is ~1-2GB and will take a few minutes.
 
 ## Status
 
-Auth, recording scan/list/detail, and the invalid-file path have been run for real against a
-live Postgres instance and confirmed working (signup, login, auth-gating, scan, invalid-file
-detection, process-rejection on invalid recordings). The processing pipeline itself
-(sync/blur/export/evaluate) has not yet been run against real `.mcap` recordings — that's the
-next thing to test once files are downloaded. See `KNOWN_ISSUES.md` for the full breakdown,
-including two real bugs that were caught and fixed by actually running this (a passlib/bcrypt
-version incompatibility, and a missing `email-validator` dependency).
+Backend: all 3 recordings from the provided Drive folder were downloaded and run through the
+**full real pipeline** — scan → process → poll → result, end-to-end, with `ffmpeg` actually
+available (via a static binary, since this environment had no `apt`/sudo access). All 3 completed
+`done` with a real `rgb.mp4`, QC report, and health score; frames were pulled from each exported
+video with `ffmpeg` and visually inspected. This surfaced and fixed two real bugs: the scanner
+originally only looked for flat `.mcap` files (the real dataset nests one recording per session
+subfolder), and the SDK silently drops every frame and skips the video instead of erroring when
+`ffmpeg` is missing (now fails the job loudly instead). It also surfaced an honest gap: none of
+the 3 real recordings contain a visible human face in any sampled frame, so the mandatory
+face-blur path runs cleanly on every frame but was never visually confirmed against an actual
+face. See `KNOWN_ISSUES.md` → "Real pipeline run" for the full account, including a genuine
+off-by-one bug found in the SDK's own logging.
+
+Frontend: builds clean (`next build`, zero type errors) and was run against the live backend —
+login/signup pages render and submit correctly, CORS preflight from `localhost:3000` to
+`localhost:8000` succeeds, and the `?token=` query-param fallback used by the video/report `<video>`
+tag (browsers can't attach an `Authorization` header to a media `src`) was verified directly
+against the API. The actual video-playback path hasn't been exercised against a real processed
+episode yet, since no recording has made it through the pipeline. See `KNOWN_ISSUES.md` for the
+full breakdown, including bugs caught and fixed by actually running this (a passlib/bcrypt
+version incompatibility, a missing `email-validator` dependency).

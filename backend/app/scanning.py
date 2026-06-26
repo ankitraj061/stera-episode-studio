@@ -19,7 +19,9 @@ def scan_recordings(db: Session) -> list[Recording]:
     recordings_dir.mkdir(parents=True, exist_ok=True)
 
     results: list[Recording] = []
-    for path in sorted(recordings_dir.glob("*.mcap")):
+    # Real recordings ship one-per-session-subfolder (see DECISIONS.md), not flat in the
+    # configured directory, so this has to walk recursively rather than glob("*.mcap").
+    for path in sorted(recordings_dir.glob("**/*.mcap")):
         existing = db.query(Recording).filter(Recording.path == str(path)).first()
         size_bytes = path.stat().st_size
 

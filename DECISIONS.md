@@ -77,26 +77,43 @@ inherit across a fork, and `ProcessPoolExecutor` forks on Linux by default.
    `check_format`, as above: no RGB → fail with a specific reason; missing depth/pose → degraded
    mode, recorded as a warning. A recording that fails to even open (`MCAPRawReader.summary()`
    raises) is marked `invalid` at scan time with the actual exception text stored, so it never
-   reaches the "process" button at all. **Caveat, stated plainly:** this reasoning is grounded in
-   reading the actual SDK source, not yet in running it against the actual provided dataset — see
-   "Status: not yet run" in `KNOWN_ISSUES.md`. The data-grounded confirmation (which specific
-   files in the real set hit which path) is the next step once the files are downloaded.
+   reaches the "process" button at all. **Confirmed against real data:** scanning the 3 actual
+   provided recordings found all of them well-formed (RGB+depth+pose all present, none invalid);
+   the invalid-path was instead validated with a deliberately corrupted test file (garbage bytes
+   → caught as `InvalidMagic`, surfaced via `invalid_reason`, `POST /process` correctly refused
+   it with a 400). The directory-structure assumption underneath all of this was wrong on first
+   contact with real data, though: the actual recordings are nested one-per-session-subfolder, not
+   flat `.mcap` files — `scanning.py` originally would have found zero of them. Fixed to scan
+   recursively; see KNOWN_ISSUES.md "Real pipeline run" for the full account.
 2. **Memory/time on a large recording.** RGB is iterated via the SDK's generator
    (`session.frames()`), never materialized into a list; `add_rgb_frame` streams output rather
    than buffering a full video in memory. One real limit found by reading the SDK source rather
    than assuming: `frames()` itself preloads all depth frames into an in-memory dict before
    yielding anything, regardless of how the caller iterates RGB. This is the SDK's behavior, not
-   ours, and isn't worked around in this pass — see KNOWN_ISSUES.md and "another day" below.
+   ours, and isn't worked around in this pass. **Caveat:** the 3 actually-provided recordings are
+   all short (1.2s-12s), so this couldn't be stress-tested against a genuinely large file in this
+   pass — the design choice is grounded in reading the SDK source, not in observing it strain
+   under load.
 3. **Faces are PII.** Blur is mandatory, fails loudly on error, and the routing layer (above) is
    the actual enforcement point for "no unauthenticated request can ever reach an unblurred
    frame" — not just a pipeline-level intention.
-4. **The SDK will surprise you.** `Evaluate.show()` opening a browser, and `frames()` preloading
-   depth, are two concrete examples found by reading source rather than trusting the README.
-   The pipeline catches SDK exceptions at stage granularity (open / sync+blur / export / evaluate)
-   and writes the real exception text to `job.error_message` — never a bare `except: pass`.
+4. **The SDK will surprise you.** Confirmed concretely, not just from reading source: ran the
+   pipeline without `ffmpeg` on `PATH` and found the SDK does **not** raise — `add_rgb_frame` logs
+   a warning and drops every frame, and `session.export()` silently lists `rgb.mp4` as
+   `"skipped"` in its manifest. Without a guard, the job would have completed as `done` with a
+   fully-populated episode and zero video, silently failing the "review the result" requirement.
+   Added an explicit `shutil.which("ffmpeg")` check that fails the job immediately with a specific
+   reason instead. Also found a genuine off-by-one in the SDK's own logging
+   (`"Sampling 17/16 depth frames for stats"` on a 16-frame recording) — cosmetic, but exactly the
+   kind of alpha-SDK rough edge the spec warns about. The pipeline catches SDK exceptions at stage
+   granularity (open / sync+blur / export / evaluate) and writes the real exception text to
+   `job.error_message` — never a bare `except: pass`.
 5. **Getting files in is not free.** Directory-scan ingest, `summary()` instead of full sync for
    list metadata, and invalid-file detection at scan time (before anything is queued) are the
-   three concrete mitigations — see above.
+   three concrete mitigations. The real dataset also revealed a sharp edge not anticipated up
+   front: per-session subfolders contain a `.DS_Store` and other non-`.mcap` files mixed in with
+   the recording — handled correctly by construction (the scan globs specifically for `*.mcap`,
+   so junk files are silently ignored rather than tripping anything up).
 
 ## AI tool usage
 
@@ -111,15 +128,40 @@ similar-sounding libraries. One fetched page came back with an injected fake
 
 ## What I'd do with another day
 
-- Run this against the real downloaded recordings, fix whatever the §5.1/5.4 reasoning got wrong
-  once it meets actual data.
+- Install `ffmpeg` and rerun all 3 real recordings end-to-end with an actual `rgb.mp4` produced,
+  then view it in the real frontend video player (verified the API/auth path for this, but never
+  the actual pixels, since `ffmpeg` wasn't available in the authoring environment).
+- Root-cause why `Evaluate.compute()` took ~50s on a 16-frame clip (mediapipe model-load cost?)
+  — matters more once someone's staring at a progress bar for it.
+- Get a genuinely large/long recording to actually stress-test the memory story, instead of
+  reasoning about it from SDK source against 3 short sample sessions.
 - A custom RGB+pose-only sync path that avoids `frames()`'s full depth preload, for the
   large/depth-heavy recording case.
 - Job heartbeat/timeout so a job that dies before writing any status (e.g. worker can't reach
   Postgres) doesn't stay `queued` forever silently.
-- Build the Next.js frontend per the original plan (recordings list, detail page with 3-5s
-  polling, video/report viewer).
 - Alembic migrations instead of `create_all`.
+
+## Frontend decisions
+
+- **Next.js (App Router) + Tailwind, no component library.** Hand-rolled a small set of
+  primitives (`components/ui.tsx`: Card, Button, Badge, Input, ProgressBar) rather than pulling
+  in shadcn/MUI — small enough surface area that a library would add more setup than it saves,
+  while still giving full control over the look.
+- **Plain `setInterval` polling, not SWR/React Query.** The polling requirement is narrow (one
+  endpoint, stop on terminal state) — `lib/use-job-polling.ts` is ~30 lines and does exactly
+  that; a data-fetching library would be solving a more general problem than exists here.
+- **Token-in-query-param fallback for `/episodes/{id}/video` and `/report`, not just
+  Authorization headers.** A browser `<video src="...">` or `<a href="...">` can't attach a
+  custom header, so the backend's `get_current_user` (see `backend/app/security.py`) now accepts
+  `?token=` as a fallback when no `Authorization` header is present. This is a known, accepted
+  tradeoff for authenticated media playback (the token ends up in browser history / server access
+  logs) — every other endpoint is still called via `fetch()` with a real header, so this only
+  affects the two streaming routes. Verified directly: `?token=<valid>` returns 404 (route logic
+  reached) where no token returns 401, and a garbage token still returns 401.
+- **JWT stored in `localStorage`, not an httpOnly cookie.** Simplest option for a token that's
+  also passed as a URL query param for media tags (a cookie wouldn't help there anyway); XSS risk
+  is accepted at this scope (spec says production auth isn't required) and noted in
+  KNOWN_ISSUES.md.
 
 ## What I knowingly cut
 

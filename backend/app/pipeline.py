@@ -29,6 +29,7 @@ Design notes (see DECISIONS.md for the full reasoning):
 """
 
 import logging
+import shutil
 import traceback
 from datetime import datetime
 from pathlib import Path
@@ -86,6 +87,19 @@ def run_pipeline(job_id: str, recording_path: str) -> None:
         recording = db.get(Recording, job.recording_id) if job else None
         if job is None or recording is None:
             return
+
+        # Verified by actually running this without ffmpeg installed: the SDK does NOT raise
+        # for a missing ffmpeg. add_rgb_frame logs a warning and silently drops every frame, and
+        # session.export() silently skips rgb.mp4 in its manifest - the job would otherwise
+        # complete as "done" with no video at all. Exporting the video is a core requirement
+        # (spec §3.2/§3.4), so fail fast and loudly here instead of wasting a full pipeline run
+        # (sync+blur+evaluate can take real time even on a tiny clip) on an episode that can
+        # never have a watchable result.
+        if shutil.which("ffmpeg") is None:
+            raise PipelineFailure(
+                "ffmpeg is not on PATH - the SDK silently drops every RGB frame and skips "
+                "rgb.mp4 without it (verified, not assumed). Install ffmpeg and reprocess."
+            )
 
         path = Path(recording_path)
         if not path.exists():

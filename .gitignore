@@ -2,9 +2,11 @@
 __pycache__/
 *.pyc
 .env
+.env.local
 recordings/
 episodes/
 *.mcap
 node_modules/
 .next/
 *.egg-info/
+information.md
