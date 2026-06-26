@@ -3,8 +3,8 @@ __pycache__/
 *.pyc
 .env
 .env.local
-recordings/
-episodes/
+/recordings/
+/episodes/
 *.mcap
 node_modules/
 .next/
