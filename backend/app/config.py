@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60 * 24
     max_workers: int = 2
+    cors_origins: str = "http://localhost:3000"
 
     class Config:
         env_file = ".env"
